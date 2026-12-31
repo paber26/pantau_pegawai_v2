@@ -1,0 +1,43 @@
+// API Pawai di Cloudflare Workers + D1 (pengganti server/ di VPS).
+// Deploy: `npm run deploy`. Secret (wrangler secret put):
+//   GOOGLE_SA_EMAIL, GOOGLE_SA_PRIVATE_KEY           baca foto Drive (service account)
+//   GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET,
+//   GOOGLE_OAUTH_REFRESH_TOKEN                        upload foto atas nama Gmail pemilik folder
+//   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY               pengingat harian (opsional)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pawai-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pawai-db",
+      "database_id": "5521fe0b-a3ce-4c5a-8321-ceb844212a51",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Batas percobaan login & ganti password (pengganti @fastify/rate-limit).
+  "ratelimits": [
+    { "name": "RL_LOGIN", "namespace_id": "4001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "RL_SENSITIVE", "namespace_id": "4002", "simple": { "limit": 10, "period": 60 } }
+  ],
+
+  // Pengingat harian: dicek tiap 30 menit, dikirim sekali per hari (tabel reminder_runs).
+  "triggers": { "crons": ["*/30 * * * *"] },
+
+  "vars": {
+    "PUBLIC_API_URL": "https://api-pawai.toolkitbps.my.id",
+    "CORS_ORIGINS": "https://pawai.toolkitbps.my.id,https://pantau-pegawai-v2.vercel.app,http://localhost:*",
+    "APP_TIMEZONE": "Asia/Makassar",
+    "SESSION_TTL_DAYS": "30",
+    "GOOGLE_DRIVE_ROOT_FOLDER_ID": "1cXYsUvpkqipbP6NR5zAC0BjOOWZRm8hP",
+    "REMINDER_TIME": "15:00",
+    "REMINDER_DAYS": "1-5"
+  }
+}
