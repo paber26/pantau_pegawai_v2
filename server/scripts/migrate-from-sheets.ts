@@ -1,21 +1,35 @@
 /**
- * Sinkronisasi data dari Google Spreadsheet (AppSheet lama) ke database.
- * Aman dijalankan berkali-kali: baris yang sudah ada dilewati berdasarkan
- * (user_id, tanggal_kegiatan, proyek).
+ * Sinkronisasi data dari Google Spreadsheet (AppSheet) ke database.
+ * Aman dijalankan berkali-kali. Baris dianggap sudah ada bila:
+ *   1. ID file foto Drive di kolom LINK sudah dipakai dokumentasi lain
+ *      (di image_url atau link), atau
+ *   2. (pegawai, tanggal, proyek, catatan) sama persis (spasi & huruf besar diabaikan).
+ * Dokumentasi yang sudah dihapus (soft delete) ikut dihitung, jadi tidak
+ * muncul lagi. Beberapa kegiatan berbeda di hari & proyek yang sama tetap
+ * masuk semua.
  *
  * Cara jalankan (dari folder server/, atau lewat ./sync.sh di root repo):
- *   DATABASE_URL=postgres://... GOOGLE_SHEETS_API_KEY=xxx npx tsx scripts/migrate-from-sheets.ts
+ *   DATABASE_URL=postgres://... GOOGLE_SHEETS_API_KEY=xxx npx tsx scripts/migrate-from-sheets.ts [--dry-run]
+ * Atau dengan service account yang punya akses baca ke spreadsheet:
+ *   DATABASE_URL=... GOOGLE_SERVICE_ACCOUNT_FILE=/path/sa.json npx tsx scripts/migrate-from-sheets.ts
+ *
+ * --dry-run: hanya tampilkan ringkasan (per pegawai, per bulan, alasan dilewati).
  */
+import { readFileSync } from "node:fs"
+
+import { JWT } from "google-auth-library"
 import pg from "pg"
 
 pg.types.setTypeParser(pg.types.builtins.DATE, (v) => v)
 
 const SPREADSHEET_ID = process.env.SPREADSHEET_ID ?? "1IvEhH5DvIDKKg7U61StDUAr6hYlyeYQYjzibnC4Bxj4"
 const GOOGLE_SHEETS_API_KEY = process.env.GOOGLE_SHEETS_API_KEY ?? ""
+const GOOGLE_SERVICE_ACCOUNT_FILE = process.env.GOOGLE_SERVICE_ACCOUNT_FILE ?? ""
 const DATABASE_URL = process.env.DATABASE_URL ?? ""
+const DRY_RUN = process.argv.includes("--dry-run")
 
-if (!DATABASE_URL || !GOOGLE_SHEETS_API_KEY) {
-  console.error("❌ Set DATABASE_URL dan GOOGLE_SHEETS_API_KEY terlebih dahulu")
+if (!DATABASE_URL || (!GOOGLE_SHEETS_API_KEY && !GOOGLE_SERVICE_ACCOUNT_FILE)) {
+  console.error("❌ Set DATABASE_URL dan GOOGLE_SHEETS_API_KEY (atau GOOGLE_SERVICE_ACCOUNT_FILE) terlebih dahulu")
   process.exit(1)
 }
 
@@ -54,15 +68,45 @@ const NAMA_MAPPING: Record<string, string | null> = {
   "Hendra Peddro Riekho Sunkudon": "hendrapeddro-pppk@bps.go.id",
   "Sem Ham Lumempow": "semlumempow@gmail.com",
   "Bernaldo Napitupulu S.Tr.Stat.": "bernaldon@bps.go.id",
-  "Daniel Albert Manaf": null, // tidak ada di daftar pegawai, skip
-  "Frensix Katihokang": null // tidak ada di daftar pegawai, skip
+  // Akun dibuat lewat scripts/create-pegawai.ts (belum ada di migrasi awal).
+  "Daniel Albert Manaf": "danielmanaf-pppk@bps.go.id",
+  "Frensix Katihokang": "frensixk-pppk@bps.go.id"
 }
 
 async function fetchSheetData(sheetName: string): Promise<string[][]> {
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(sheetName)}?key=${GOOGLE_SHEETS_API_KEY}`
-  const res = await fetch(url)
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(sheetName)}`
+  if (GOOGLE_SERVICE_ACCOUNT_FILE) {
+    const sa = JSON.parse(readFileSync(GOOGLE_SERVICE_ACCOUNT_FILE, "utf8")) as { client_email: string; private_key: string }
+    const jwt = new JWT({
+      email: sa.client_email,
+      key: sa.private_key,
+      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+    })
+    return (await jwt.request<{ values?: string[][] }>({ url: base })).data.values || []
+  }
+  const res = await fetch(`${base}?key=${GOOGLE_SHEETS_API_KEY}`)
   if (!res.ok) throw new Error(`Gagal fetch "${sheetName}": ${res.status}`)
   return (await res.json()).values || []
+}
+
+/** ID file Google Drive dari URL (sama dengan lib/core/utils/image_url_utils.dart). */
+export function extractDriveFileId(url: string | null | undefined): string | null {
+  if (!url) return null
+  const m =
+    /[?&]id=([a-zA-Z0-9_-]+)/.exec(url) ??
+    /drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/.exec(url) ??
+    /lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]+)/.exec(url)
+  return m ? m[1] : null
+}
+
+const norm = (s: string | null | undefined) => (s ?? "").trim().replace(/\s+/g, " ").toLowerCase()
+const contentKey = (userId: string, tanggal: string, proyek: string, catatan: string | null) =>
+  `${userId}|${tanggal}|${norm(proyek)}|${norm(catatan)}`
+
+function countBy<T>(items: T[], key: (item: T) => string): [string, number][] {
+  const counts = new Map<string, number>()
+  for (const item of items) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1)
+  return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]))
 }
 
 function rowsToObjects(rows: string[][]): Record<string, string>[] {
@@ -99,12 +143,25 @@ async function main() {
   const records = rowsToObjects(rows)
   console.log(`   ${records.length} baris ditemukan`)
 
-  // Ambil dokumentasi yang sudah ada untuk skip duplikat
-  const { rows: existingDok } = await db.query<{ user_id: string; tanggal_kegiatan: string; proyek: string }>(
-    "SELECT user_id, tanggal_kegiatan, proyek FROM dokumentasi"
-  )
-  const existingKeys = new Set(existingDok.map((d) => `${d.user_id}|${d.tanggal_kegiatan}|${d.proyek}`))
-  console.log(`   ${existingDok.length} dokumentasi sudah ada di database (akan di-skip)`)
+  // Dokumentasi yang sudah ada (termasuk yang di-soft-delete) untuk skip duplikat
+  const { rows: existingDok } = await db.query<{
+    user_id: string
+    tanggal_kegiatan: string
+    proyek: string
+    catatan: string | null
+    image_url: string | null
+    link: string | null
+  }>("SELECT user_id, tanggal_kegiatan, proyek, catatan, image_url, link FROM dokumentasi")
+  const existingFileIds = new Set<string>()
+  const existingKeys = new Set<string>()
+  for (const d of existingDok) {
+    for (const url of [d.image_url, d.link]) {
+      const id = extractDriveFileId(url)
+      if (id) existingFileIds.add(id)
+    }
+    existingKeys.add(contentKey(d.user_id, d.tanggal_kegiatan, d.proyek, d.catatan))
+  }
+  console.log(`   ${existingDok.length} dokumentasi sudah ada di database (${existingFileIds.size} ID foto)`)
 
   // Proses semua baris
   const toInsert: {
@@ -119,6 +176,11 @@ async function main() {
   let dilewati = 0
   let errorParse = 0
   const parseErrors: string[] = []
+  const skipReasons = new Map<string, number>()
+  const skip = (reason: string) => {
+    dilewati++
+    skipReasons.set(reason, (skipReasons.get(reason) ?? 0) + 1)
+  }
 
   for (const [i, record] of records.entries()) {
     const namaPegawai = record["PEGAWAI"]?.trim()
@@ -128,16 +190,16 @@ async function main() {
     const link = record["LINK"]?.trim() || null
 
     if (!namaPegawai && !proyek) {
-      dilewati++
+      skip("baris kosong")
       continue
     }
 
     // Cari user via mapping
     const mappedEmail = NAMA_MAPPING[namaPegawai]
     if (mappedEmail === null) {
-      dilewati++
+      skip("pegawai sengaja dilewati")
       continue
-    } // sengaja skip
+    }
 
     let user: UserRow | undefined
     if (mappedEmail) {
@@ -166,24 +228,45 @@ async function main() {
     }
 
     if (!proyek) {
+      parseErrors.push(`Baris ${i + 2}: proyek kosong`)
       errorParse++
       continue
     }
 
-    // Skip duplikat
-    const key = `${user.id}|${tanggal}|${proyek}`
-    if (existingKeys.has(key)) {
-      dilewati++
+    // Skip duplikat: foto yang sama, atau isi yang sama persis
+    const fileId = extractDriveFileId(link)
+    if (fileId && existingFileIds.has(fileId)) {
+      skip("sudah ada (foto sama)")
       continue
     }
+    const key = contentKey(user.id, tanggal, proyek, catatan)
+    if (existingKeys.has(key)) {
+      skip("sudah ada (pegawai, tanggal, proyek & catatan sama)")
+      continue
+    }
+    if (fileId) existingFileIds.add(fileId)
     existingKeys.add(key)
 
     toInsert.push({ user_id: user.id, pegawai_nama: user.nama, proyek, tanggal_kegiatan: tanggal, catatan, link, image_url: link })
   }
 
   console.log(`\n   Siap insert: ${toInsert.length} baris baru`)
-  console.log(`   Dilewati   : ${dilewati} (kosong/duplikat/tidak ada di daftar)`)
+  console.log(`   Dilewati   : ${dilewati}`)
+  for (const [reason, n] of skipReasons) console.log(`     - ${reason}: ${n}`)
   console.log(`   Error parse: ${errorParse}`)
+
+  if (DRY_RUN) {
+    console.log("\n🔎 DRY RUN — tidak ada yang ditulis ke database.")
+    console.log("\nBaris baru per pegawai:")
+    for (const [nama, n] of countBy(toInsert, (r) => r.pegawai_nama)) console.log(`   ${String(n).padStart(4)}  ${nama}`)
+    console.log("\nBaris baru per bulan kegiatan:")
+    for (const [bulan, n] of countBy(toInsert, (r) => r.tanggal_kegiatan.slice(0, 7))) console.log(`   ${bulan}  ${n}`)
+    if (parseErrors.length > 0) {
+      console.log(`\nError parse (${parseErrors.length}):`)
+      parseErrors.forEach((e) => console.log(`  - ${e}`))
+    }
+    return
+  }
 
   if (toInsert.length === 0) {
     console.log("\n✅ Tidak ada data baru untuk diinsert.")
