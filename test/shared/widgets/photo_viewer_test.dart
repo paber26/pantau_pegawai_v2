@@ -33,11 +33,37 @@ Future<void> _open(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('layar penuh tanpa sudut membulat', (tester) async {
+  testWidgets('popup kotak di tengah dengan latar buram, bukan hitam penuh',
+      (tester) async {
     await _open(tester);
+    // Overlay tetap selayar (untuk blur & ketukan di luar kotak).
     expect(tester.getSize(find.byType(PhotoViewer)), const Size(400, 800));
+    expect(find.byType(BackdropFilter), findsOneWidget);
+
+    // Foto di tengah, di dalam kotak yang lebih kecil dari layar.
     expect(tester.getCenter(find.byKey(const ValueKey('foto'))),
         const Offset(200, 400));
+    final box = tester.getSize(find.byKey(const ValueKey('photo-viewer-box')));
+    expect(box.width, lessThan(400));
+    expect(box.height, lessThan(800));
+    final material = tester
+        .widget<Material>(find.byKey(const ValueKey('photo-viewer-box')));
+    expect(material.borderRadius, BorderRadius.circular(16));
+  });
+
+  testWidgets('showPhotoViewer tidak memakai barrier hitam', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => ElevatedButton(
+          onPressed: () => showPhotoViewer(context, 'bukan-url-drive'),
+          child: const Text('buka'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('buka'));
+    await tester.pumpAndSettle();
+    final barrier = tester.widgetList<ModalBarrier>(find.byType(ModalBarrier)).last;
+    expect(barrier.color, anyOf(isNull, Colors.transparent));
   });
 
   testWidgets('tombol Tutup menutup', (tester) async {
@@ -47,7 +73,7 @@ void main() {
     expect(find.byType(PhotoViewer), findsNothing);
   });
 
-  testWidgets('ketuk foto tidak menutup, ketuk area hitam menutup',
+  testWidgets('ketuk foto tidak menutup, ketuk area buram di luar kotak menutup',
       (tester) async {
     await _open(tester);
 
