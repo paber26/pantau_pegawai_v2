@@ -1,0 +1,25 @@
+{
+  "name": "pawai-api-worker",
+  "private": true,
+  "version": "1.0.0",
+  "description": "API Pawai di Cloudflare Workers + D1 (pengganti server/ di VPS)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply pawai-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply pawai-db --remote"
+  },
+  "dependencies": {
+    "bcryptjs": "3.0.3",
+    "hono": "4.13.22"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "4.177.0"
+  }
+}
