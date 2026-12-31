@@ -5,7 +5,7 @@
 #
 # Menjalankan server/scripts/migrate-from-sheets.ts di dalam container `api`.
 # Aman dijalankan berkali-kali karena script melakukan deduplikasi otomatis
-# berdasarkan (user_id, tanggal_kegiatan, proyek).
+# (ID foto Drive, atau pegawai+tanggal+proyek+catatan yang sama).
 #
 # Pemakaian (di VPS, dari folder repository yang berisi docker-compose.yml):
 #   ./sync.sh
