@@ -68,9 +68,9 @@ const NAMA_MAPPING: Record<string, string | null> = {
   "Hendra Peddro Riekho Sunkudon": "hendrapeddro-pppk@bps.go.id",
   "Sem Ham Lumempow": "semlumempow@gmail.com",
   "Bernaldo Napitupulu S.Tr.Stat.": "bernaldon@bps.go.id",
-  // Belum punya email kantor; akun dibuat lewat scripts/create-pegawai.ts.
-  "Daniel Albert Manaf": "daniel.manaf@pawai.local",
-  "Frensix Katihokang": "frensix.katihokang@pawai.local"
+  // Akun dibuat lewat scripts/create-pegawai.ts (belum ada di migrasi awal).
+  "Daniel Albert Manaf": "danielmanaf-pppk@bps.go.id",
+  "Frensix Katihokang": "frensixk-pppk@bps.go.id"
 }
 
 async function fetchSheetData(sheetName: string): Promise<string[][]> {
