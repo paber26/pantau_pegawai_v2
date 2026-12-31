@@ -13,6 +13,9 @@
   "workers_dev": true,
   "observability": { "enabled": true },
 
+  // Domain yang sudah tertanam di web (Vercel, env API_URL) dan APK Android.
+  "routes": [{ "pattern": "api-pawai.toolkitbps.my.id", "custom_domain": true }],
+
   "d1_databases": [
     {
       "binding": "DB",
